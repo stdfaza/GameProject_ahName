@@ -14,7 +14,6 @@ var is_playing: bool = false
 @onready var victory_panel: PanelContainer = $MenuLayer/VictoryPanel
 @onready var start_panel: PanelContainer = $MenuLayer/StartPanel
 @onready var name_input: LineEdit = $MenuLayer/StartPanel/VBox/NameInput
-@onready var wave_timer: Timer = $WaveTimer
 
 const MONSTER_POOL = [
 	"devil", "golem", "hound", "dragon", "elemental",
@@ -30,9 +29,6 @@ func _ready() -> void:
 	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 
 	load_saved_name()
-
-	if wave_timer:
-		wave_timer.timeout.connect(spawn_wave)
 
 func load_saved_name() -> void:
 	var config = ConfigFile.new()
@@ -72,11 +68,15 @@ func start_game() -> void:
 func clear_entities() -> void:
 	for en in active_enemies:
 		if is_instance_valid(en):
+			if en.died.is_connected(_on_enemy_died):
+				en.died.disconnect(_on_enemy_died)
 			en.queue_free()
 	active_enemies.clear()
 
 	for fb in get_tree().get_nodes_in_group("fireballs"):
 		fb.queue_free()
+	for b in get_tree().get_nodes_in_group("bullets"):
+		b.queue_free()
 
 func spawn_wave() -> void:
 	if not is_playing:
@@ -104,14 +104,16 @@ func spawn_wave() -> void:
 		active_enemies.append(en)
 
 func _on_enemy_died(en: Node) -> void:
+	if not is_playing:
+		return
+	if not en in active_enemies:
+		return
 	active_enemies.erase(en)
-	if active_enemies.size() == 0:
+
+	if active_enemies.is_empty():
 		if wave < max_waves:
 			wave += 1
-			if wave_timer:
-				wave_timer.start(1.0)
-			else:
-				spawn_wave()
+			spawn_wave()
 		else:
 			trigger_victory()
 

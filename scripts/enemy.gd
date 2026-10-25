@@ -11,6 +11,7 @@ var scale_factor: float = 2.8
 var is_ranged: bool = true
 var attack_cooldown: float = 2.6
 var attack_timer: float = 0.0
+var is_dead: bool = false
 
 var player: Node3D = null
 var gravity: float = 24.0
@@ -111,6 +112,8 @@ func shoot_fireball() -> void:
 		fb.setup(shoot_dir)
 
 func take_damage(dmg: float, _hit_pos: Vector3 = Vector3.ZERO, impulse: Vector3 = Vector3.ZERO, is_cryo: bool = false) -> void:
+	if is_dead:
+		return
 	hp -= dmg
 	if impulse != Vector3.ZERO:
 		velocity += impulse * 0.5
@@ -127,6 +130,12 @@ func take_damage(dmg: float, _hit_pos: Vector3 = Vector3.ZERO, impulse: Vector3 
 		die()
 
 func die() -> void:
+	if is_dead:
+		return
+	is_dead = true
+	set_physics_process(false)
+	if collision_shape:
+		collision_shape.set_deferred("disabled", true)
 	died.emit(self)
 	# Style points to player
 	if player and player.has_method("add_style"):

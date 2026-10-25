@@ -270,9 +270,6 @@ height = 14.9
 [node name="Main" type="Node3D"]
 script = ExtResource("1_main")
 
-[node name="WaveTimer" type="Timer" parent="."]
-one_shot = true
-
 [node name="WorldEnvironment" type="WorldEnvironment" parent="."]
 environment = SubResource("Environment_1")
 

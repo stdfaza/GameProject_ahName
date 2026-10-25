@@ -7,6 +7,7 @@ var life_time: float = 2.0
 var is_cryo: bool = false
 
 func _ready() -> void:
+	add_to_group("bullets")
 	monitoring = true
 	monitorable = false
 	body_entered.connect(_on_body_entered)
