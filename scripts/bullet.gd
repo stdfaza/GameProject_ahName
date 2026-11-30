@@ -7,6 +7,7 @@ var life_time: float = 2.0
 var is_cryo: bool = false
 
 func _ready() -> void:
+	process_mode = Node.PROCESS_MODE_PAUSABLE
 	add_to_group("bullets")
 	monitoring = true
 	monitorable = false
@@ -25,6 +26,10 @@ func _process(delta: float) -> void:
 		queue_free()
 
 func _on_body_entered(body: Node3D) -> void:
+	# Perbaikan bug: peluru tidak boleh mengenai penembaknya sendiri
+	# (terjadi saat menembak sambil menunduk tajam).
+	if body.is_in_group("player"):
+		return
 	if body.has_method("take_damage"):
 		body.take_damage(damage, global_position, direction * 8.0, is_cryo)
 	queue_free()
