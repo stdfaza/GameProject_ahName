@@ -35,7 +35,7 @@ static func button(text: String, w: float = 200.0) -> Button:
 
 static func centered_panel(parent: Control, w: float, h: float) -> VBoxContainer:
 	var bg := ColorRect.new()
-	bg.set_anchors_preset(Control.PRESET_FULL_RECT)
+	bg.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	bg.color = Color(0.03, 0.01, 0.01, 0.9)
 	parent.add_child(bg)
 	var panel := PanelContainer.new()

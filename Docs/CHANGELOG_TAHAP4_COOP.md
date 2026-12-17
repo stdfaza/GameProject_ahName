@@ -57,3 +57,8 @@ Mode solo berjalan persis seperti sebelumnya: semua hook jaringan hanya aktif sa
 - Efek kill khusus ultimate (VAPORIZED, REAPED) tampil di komputer host. Klien tetap mendapat animasi kematian, kredit, dan hitmarker kill.
 - Posisi musuh di klien tertinggal sekitar 70-100 ms dari host (interpolasi). Di LAN tidak terasa, tapi lewat internet akan terasa.
 - Tidak ada fitur reconnect. Pemain yang keluar harus bergabung lagi dari lobby setelah ronde selesai.
+
+## Perbaikan v5.1: tata letak UI
+- Bug: Control yang dibuat lewat kode memakai `set_anchors_preset(PRESET_FULL_RECT)`. Di Godot 4 fungsi itu mempertahankan ukuran lama, yaitu 0x0, sehingga layar ikut berukuran 0x0 di pojok kiri atas. Panel lobby dan JOIN jadi terpotong di pojok, dan latar gelapnya tidak muncul.
+- Dampak yang sama terjadi di **CombatHUD**: hitmarker, vignette merah, indikator arah damage, garis dash, kilatan & teks PARRY, serta pewarnaan layar ultimate semuanya tergambar di pojok kiri atas. Role Select juga terdampak.
+- Perbaikan: diganti `set_anchors_and_offsets_preset(PRESET_FULL_RECT)` di 11 tempat (combat_hud, lobby, lan_browser, mp_panels, role_select).

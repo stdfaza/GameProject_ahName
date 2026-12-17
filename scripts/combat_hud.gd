@@ -45,11 +45,11 @@ func setup(p_player: Node3D) -> void:
 
 
 func _ready() -> void:
-	set_anchors_preset(Control.PRESET_FULL_RECT)
+	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
 
 	vignette = ColorRect.new()
-	vignette.set_anchors_preset(Control.PRESET_FULL_RECT)
+	vignette.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	vignette.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	var sh := Shader.new()
 	sh.code = VIGNETTE_SHADER
@@ -59,13 +59,13 @@ func _ready() -> void:
 	add_child(vignette)
 
 	tint_rect = ColorRect.new()
-	tint_rect.set_anchors_preset(Control.PRESET_FULL_RECT)
+	tint_rect.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	tint_rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	tint_rect.color = Color(0, 0, 0, 0)
 	add_child(tint_rect)
 
 	white_flash = ColorRect.new()
-	white_flash.set_anchors_preset(Control.PRESET_FULL_RECT)
+	white_flash.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	white_flash.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	white_flash.color = Color(1, 1, 1, 0)
 	add_child(white_flash)
