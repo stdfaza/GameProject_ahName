@@ -116,13 +116,13 @@ func open(current_role: String) -> void:
 	_refresh()
 
 
-func _label(text: String, fsize: int, col: Color, wrap: bool = false) -> Label:
+func _label(text: String, fsize: int, col: Color, wrap_text: bool = false) -> Label:
 	var l := Label.new()
 	l.text = text
 	l.add_theme_font_size_override("font_size", fsize)
 	l.add_theme_color_override("font_color", col)
 	l.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	if wrap:
+	if wrap_text:
 		l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 		l.custom_minimum_size.x = CARD_W - 28.0
 	return l

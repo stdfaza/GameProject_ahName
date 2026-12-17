@@ -20,10 +20,21 @@ const ANIMS: Array[StringName] = [&"default", &"spawn", &"attack", &"special", &
 static var instance: NetGame = null
 
 var main: Node
-var enemy_scene: PackedScene = preload("res://scenes/enemy.tscn")
-var boss_scene: PackedScene = preload("res://scenes/boss.tscn")
-var fireball_scene: PackedScene = preload("res://scenes/fireball.tscn")
-var bullet_scene: PackedScene = preload("res://scenes/bullet.tscn")
+# Scene dimuat saat dipakai (load), BUKAN preload: enemy.gd / fireball.gd memakai
+# kelas NetGame, sehingga preload di sini membentuk siklus dan Godot memberi
+# PackedScene kosong ("node count is 0") di komputer klien.
+const ENEMY_SCENE := "res://scenes/enemy.tscn"
+const BOSS_SCENE := "res://scenes/boss.tscn"
+const FIREBALL_SCENE := "res://scenes/fireball.tscn"
+const BULLET_SCENE := "res://scenes/bullet.tscn"
+
+
+static func _spawn(path: String) -> Node:
+	var scene := load(path) as PackedScene
+	if scene == null:
+		push_error("[NetGame] Gagal memuat scene " + path)
+		return null
+	return scene.instantiate()
 
 var puppets: Dictionary = {}          # peer_id -> RemotePlayer
 var enemies: Dictionary = {}          # net_id -> Enemy
@@ -185,7 +196,9 @@ func host_register_enemy(e: Node, is_boss_flag: bool, m_type: String, hp_wave: i
 
 @rpc("authority", "call_remote", "reliable")
 func _spawn_enemy(id: int, is_boss_flag: bool, m_type: String, hp_wave: int, elite: bool, pos: Vector3) -> void:
-	var e = (boss_scene if is_boss_flag else enemy_scene).instantiate()
+	var e = _spawn(BOSS_SCENE if is_boss_flag else ENEMY_SCENE)
+	if e == null:
+		return
 	e.net_puppet = true
 	e.net_id = id
 	main.add_child(e)
@@ -333,7 +346,9 @@ func _track_fireball(fb: Node, id: int) -> void:
 
 @rpc("authority", "call_remote", "reliable")
 func _spawn_fireball(id: int, pos: Vector3, dir: Vector3, spd: float, dmg: float, size: float, src_id: int) -> void:
-	var fb = fireball_scene.instantiate()
+	var fb = _spawn(FIREBALL_SCENE)
+	if fb == null:
+		return
 	main.add_child(fb)
 	fb.global_position = pos
 	fb.source = enemies.get(src_id)
@@ -409,7 +424,9 @@ func _remote_shots(shots: Array) -> void:
 		return
 	var origin := rp.muzzle_position()
 	for s in shots:
-		var b = bullet_scene.instantiate()
+		var b = _spawn(BULLET_SCENE)
+		if b == null:
+			return
 		b.visual_only = true
 		main.add_child(b)
 		b.global_position = origin

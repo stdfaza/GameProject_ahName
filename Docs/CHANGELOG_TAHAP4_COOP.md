@@ -62,3 +62,9 @@ Mode solo berjalan persis seperti sebelumnya: semua hook jaringan hanya aktif sa
 - Bug: Control yang dibuat lewat kode memakai `set_anchors_preset(PRESET_FULL_RECT)`. Di Godot 4 fungsi itu mempertahankan ukuran lama, yaitu 0x0, sehingga layar ikut berukuran 0x0 di pojok kiri atas. Panel lobby dan JOIN jadi terpotong di pojok, dan latar gelapnya tidak muncul.
 - Dampak yang sama terjadi di **CombatHUD**: hitmarker, vignette merah, indikator arah damage, garis dash, kilatan & teks PARRY, serta pewarnaan layar ultimate semuanya tergambar di pojok kiri atas. Role Select juga terdampak.
 - Perbaikan: diganti `set_anchors_and_offsets_preset(PRESET_FULL_RECT)` di 11 tempat (combat_hud, lobby, lan_browser, mp_panels, role_select).
+
+## Perbaikan v5.2: musuh tidak muncul di layar klien
+- Error klien: `Failed to instantiate scene state of "", node count is 0` lalu `Invalid assignment of property 'net_puppet' ... null instance` di `net_game.gd` saat host memunculkan musuh.
+- Penyebab: preload melingkar. `net_game.gd` mem-preload `enemy.tscn` / `fireball.tscn`, sedangkan `enemy.gd` & `fireball.gd` memakai kelas `NetGame`. Godot 4 memberi PackedScene kosong pada siklus seperti ini.
+- Perbaikan: NetGame memuat scene saat dibutuhkan (`load`) lewat `_spawn()`, dengan pengecekan null. `enemy.gd` juga memuat `fireball.tscn` di `_ready` (siklus Enemy, Fireball, NetGame, Enemy yang serupa).
+- Tambahan: `icon.svg` yang dirujuk `project.godot` tetapi tidak ada sekarang dibuat. Parameter `wrap` di role_select diganti nama `wrap_text` (bentrok nama fungsi bawaan).

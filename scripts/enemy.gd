@@ -79,7 +79,7 @@ var exploded: bool = false
 
 @onready var sprite: AnimatedSprite3D = $AnimatedSprite3D
 @onready var collision_shape: CollisionShape3D = $CollisionShape3D
-var fireball_scene: PackedScene = preload("res://scenes/fireball.tscn")
+var fireball_scene: PackedScene = null       # dimuat di _ready (hindari siklus preload dengan NetGame)
 
 # special:
 #   lunge    = menerkam dari jarak menengah
@@ -106,6 +106,7 @@ const MONSTER_SPECS = {
 func _ready() -> void:
 	process_mode = Node.PROCESS_MODE_PAUSABLE
 	add_to_group("enemies")
+	fireball_scene = load("res://scenes/fireball.tscn")
 	attack_timer = randf_range(0.6, 1.8)
 	repath_timer = randf_range(0.0, REPATH_INTERVAL)
 	find_player()
