@@ -26,6 +26,8 @@ static func create(parent: Node, pos: Vector3, p_max_radius: float, p_speed: flo
 	s.color = p_color
 	parent.add_child(s)
 	s.global_position = Vector3(pos.x, 0.08, pos.z)
+	if NetGame.host():
+		NetGame.instance.host_shockwave(pos, p_max_radius, p_speed, p_damage, p_color)
 	return s
 
 
@@ -56,13 +58,13 @@ func _physics_process(delta: float) -> void:
 
 	if damage > 0.0:
 		for p in get_tree().get_nodes_in_group("player"):
-			if p in already_hit:
-				continue
+			if p in already_hit or ("is_puppet" in p and p.is_puppet):
+				continue                          # pemain lain dihitung di komputernya
 			var d := Vector2(p.global_position.x - global_position.x, p.global_position.z - global_position.z).length()
 			if absf(d - radius) <= band and p.is_on_floor():
 				already_hit.append(p)
 				if p.has_method("take_damage"):
-					p.take_damage(damage)
+					p.take_damage(damage, global_position)
 
 	if radius >= max_radius:
 		queue_free()

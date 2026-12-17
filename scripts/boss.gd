@@ -38,6 +38,9 @@ var glow: OmniLight3D
 
 func _ready() -> void:
 	super()
+	# Boss memakai FSM sendiri (BossState). State Enemy diset CHASE supaya
+	# kilatan saat terkena tetap bekerja.
+	state = State.CHASE
 	is_boss = true
 	monster_type = "dragon"
 	is_ranged = true
@@ -51,7 +54,7 @@ func _ready() -> void:
 		var frames_path := "res://assets/frames/dragon_frames.tres"
 		if ResourceLoader.exists(frames_path):
 			sprite.sprite_frames = load(frames_path)
-			sprite.play("default")
+		play_anim("spawn", 0.35)          # bara berkumpul jadi naga selama intro
 		sprite.modulate = base_modulate
 	_apply_visual_scale()
 
@@ -74,6 +77,9 @@ func set_boss_state(s: BossState) -> void:
 
 
 func _physics_process(delta: float) -> void:
+	if net_puppet:
+		_puppet_process(delta)
+		return
 	state_time += delta
 	boss_state_time += delta
 	_update_flash(delta)
@@ -113,6 +119,8 @@ func _physics_process(delta: float) -> void:
 			if attack_timer <= 0.0:
 				current_attack = pick_attack()
 				set_boss_state(BossState.WINDUP)
+				var wt0: float = WINDUP_TIME[current_attack] * (0.75 if phase == 3 else 1.0)
+				play_anim("attack", clampf((5.0 / 18.0) / wt0, 0.4, 2.0))
 		BossState.WINDUP:
 			var wt: float = WINDUP_TIME[current_attack] * (0.75 if phase == 3 else 1.0)
 			_windup_visual(boss_state_time / wt)
@@ -243,6 +251,9 @@ func _summon(n: int) -> void:
 func take_damage(dmg: float, hit_pos: Vector3 = Vector3.ZERO, _impulse: Vector3 = Vector3.ZERO, is_cryo: bool = false) -> void:
 	if state == State.DEAD:
 		return
+	if net_puppet:
+		super.take_damage(dmg, hit_pos, Vector3.ZERO, is_cryo)   # diteruskan ke host
+		return
 	if boss_state == BossState.INTRO or boss_state == BossState.ROAR:
 		return                                    # kebal saat intro & ganti fase
 	super.take_damage(dmg, hit_pos, Vector3.ZERO, is_cryo)   # boss tidak bisa didorong
@@ -274,6 +285,7 @@ func enter_phase(p: int) -> void:
 		if glow:
 			glow.light_energy = 6.0
 	set_boss_state(BossState.ROAR)
+	play_anim("special", (17.0 / 16.0) / ROAR_TIME)
 	_summon(3)
 	Shockwave.create(get_parent(), global_position, 18.0, 20.0, 0.0, Color(1.0, 0.25, 0.1))
 	if player and player.has_method("add_shake"):

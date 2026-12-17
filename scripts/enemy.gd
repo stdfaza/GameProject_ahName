@@ -7,7 +7,7 @@ extends CharacterBody3D
 
 signal died(enemy: Enemy)
 
-enum State { CHASE, ATTACK, STAGGER, LUNGE, FUSE, DEAD }
+enum State { SPAWN, CHASE, ATTACK, STAGGER, LUNGE, FUSE, DEAD }
 
 @export var monster_type: String = "devil"
 var max_hp: float = 35.0
@@ -24,6 +24,14 @@ var windup_timer: float = -1.0       # >= 0 berarti sedang ancang-ancang
 var base_modulate: Color = Color.WHITE
 var flash_timer: float = 0.0
 var no_style_reward: bool = false
+var hit_punch: float = 0.0              # 0..1, sprite memipih sesaat saat terkena
+var slow_mult: float = 1.0              # < 1 saat diperlambat (pasif cryo MAGE)
+var slow_t: float = 0.0
+const SLOW_TINT := Color(0.55, 0.85, 1.4)
+
+# Durasi animasi dari pack (frame / fps), lihat tools/build_monster_sheets.py
+const SPAWN_TIME: float = 7.0 / 12.0
+const DEATH_TIME: float = 10.0 / 14.0
 
 var state: State = State.CHASE
 var state_time: float = 0.0
@@ -62,6 +70,13 @@ var has_line_of_sight: bool = false
 var player: Node3D = null
 var gravity: float = 24.0
 
+# --- Multiplayer ---
+var net_id: int = 0                     # id jaringan (diberikan host)
+var net_puppet: bool = false            # true di KLIEN: tanpa AI, mengikuti state dari host
+var net_target_pos: Vector3 = Vector3.ZERO
+var last_hit_peer: int = 0              # pemain yang terakhir memberi damage (kredit kill)
+var exploded: bool = false
+
 @onready var sprite: AnimatedSprite3D = $AnimatedSprite3D
 @onready var collision_shape: CollisionShape3D = $CollisionShape3D
 var fireball_scene: PackedScene = preload("res://scenes/fireball.tscn")
@@ -94,8 +109,12 @@ func _ready() -> void:
 	attack_timer = randf_range(0.6, 1.8)
 	repath_timer = randf_range(0.0, REPATH_INTERVAL)
 	find_player()
+	# Mulai dari state SPAWN: animasi bara berkumpul membentuk tubuh (frame 2-8 pack).
+	state = State.SPAWN
 	apply_specs()
-	change_state(State.CHASE)
+	_on_enter_state(State.SPAWN)
+	if sprite:
+		sprite.animation_finished.connect(_on_anim_finished)
 
 
 func setup(type_name: String, wave: int = 1) -> void:
@@ -129,8 +148,26 @@ func apply_specs(wave: int = 1) -> void:
 		var frame_path = "res://assets/frames/" + monster_type + "_frames.tres"
 		if ResourceLoader.exists(frame_path):
 			sprite.sprite_frames = load(frame_path)
-			sprite.play("default")
+		play_anim("spawn" if state == State.SPAWN else "default")
 	_apply_visual_scale()
+
+
+func play_anim(anim_name: String, speed: float = 1.0) -> void:
+	if sprite == null or sprite.sprite_frames == null:
+		return
+	if not sprite.sprite_frames.has_animation(anim_name):
+		anim_name = "default"
+	sprite.speed_scale = speed
+	sprite.play(anim_name)
+
+
+func _on_anim_finished() -> void:
+	# Animasi sekali jalan (spawn / attack / special) kembali ke idle.
+	if state == State.DEAD:
+		queue_free()
+		return
+	if sprite.animation != &"default" and state != State.FUSE:
+		play_anim("default", 1.3 if state == State.ATTACK else 1.0)
 
 
 func make_elite() -> void:
@@ -189,22 +226,26 @@ func _on_enter_state(s: State) -> void:
 	if not sprite:
 		return
 	match s:
+		State.SPAWN:
+			play_anim("spawn")
 		State.CHASE:
-			sprite.speed_scale = 1.0
+			if sprite.animation == &"default" or sprite.speed_scale == 0.0:
+				play_anim("default", 1.0)
 		State.ATTACK:
-			sprite.speed_scale = 1.6
+			sprite.speed_scale = 1.3
 		State.STAGGER:
-			sprite.speed_scale = 0.0
+			sprite.speed_scale = 0.0                    # membeku sesaat saat terdorong
 			sprite.modulate = Color(1.6, 1.6, 2.2)
 		State.LUNGE:
-			sprite.speed_scale = 2.5
 			lunge_dir = Vector3.ZERO
 			lunge_hit = false
+			play_anim("attack", 0.9)
 			sprite.modulate = Color(2.5, 0.6, 0.4)       # telegraph merah
 		State.FUSE:
-			sprite.speed_scale = 3.0
+			# lentera membesar & menyala (frame special 61-77), dipas ke FUSE_TIME
+			play_anim("special", (17.0 / 16.0) / FUSE_TIME)
 		State.DEAD:
-			sprite.speed_scale = 0.0
+			play_anim("death")
 
 
 func _on_exit_state(s: State) -> void:
@@ -221,9 +262,43 @@ func _update_flash(delta: float) -> void:
 			sprite.modulate = base_modulate
 
 
-func _physics_process(delta: float) -> void:
+func _update_hit_punch(delta: float) -> void:
+	if hit_punch <= 0.0 or sprite == null:
+		return
+	hit_punch = maxf(0.0, hit_punch - delta * 7.0)
+	sprite.scale = Vector3(scale_factor * (1.0 + 0.16 * hit_punch), scale_factor * (1.0 - 0.12 * hit_punch), scale_factor)
+
+
+func _puppet_process(delta: float) -> void:
+	## KLIEN: tidak ada AI. Posisi, animasi, dan warna mengikuti host (net_apply).
 	state_time += delta
 	_update_flash(delta)
+	_update_hit_punch(delta)
+	velocity = Vector3.ZERO
+	global_position = global_position.lerp(net_target_pos, 1.0 - exp(-12.0 * delta))
+
+
+func net_apply(pos: Vector3, anim: StringName, mod: Color, hp_val: float, anim_speed: float) -> void:
+	if state == State.DEAD:
+		return
+	net_target_pos = pos
+	hp = maxf(hp_val, 1.0)          # puppet tidak pernah mati sendiri; host yang memutuskan
+	if sprite:
+		if sprite.animation != anim and sprite.sprite_frames and sprite.sprite_frames.has_animation(anim):
+			sprite.play(anim)
+		sprite.speed_scale = anim_speed
+		if flash_timer <= 0.0:
+			sprite.modulate = mod
+
+
+func _physics_process(delta: float) -> void:
+	if net_puppet:
+		_puppet_process(delta)
+		return
+	state_time += delta
+	_update_flash(delta)
+	_update_hit_punch(delta)
+	_update_slow(delta)
 	lunge_cd -= delta
 
 	if not is_on_floor():
@@ -250,6 +325,11 @@ func _physics_process(delta: float) -> void:
 	var dist := to_player.length()
 
 	match state:
+		State.SPAWN:
+			velocity.x = 0.0
+			velocity.z = 0.0
+			if state_time >= SPAWN_TIME:
+				change_state(State.CHASE)
 		State.CHASE:
 			_state_chase(delta, dist)
 		State.ATTACK:
@@ -330,6 +410,8 @@ func _state_attack(delta: float, dist: float, to_player: Vector3) -> void:
 	# Ancang-ancang -> serang
 	if windup_timer < 0.0 and attack_timer <= 0.0:
 		windup_timer = get_windup_time()
+		# animasi serangan dari pack, dipas supaya puncaknya pas saat serangan keluar
+		play_anim("attack", clampf((5.0 / 18.0) / windup_timer, 0.5, 2.0))
 		if sprite:
 			sprite.modulate = Color(2.6, 1.4, 0.6)         # telegraph: berkedip terang
 	elif windup_timer >= 0.0:
@@ -357,7 +439,7 @@ func perform_attack(dist: float) -> void:
 		"slam":
 			Shockwave.create(get_parent(), global_position, 9.0, 13.0, 18.0)
 			if dist < 2.5 and player.has_method("take_damage"):
-				player.take_damage(10.0)
+				player.take_damage(10.0, global_position)
 			if player.has_method("add_shake"):
 				player.add_shake(0.25)
 		"spread":
@@ -373,8 +455,8 @@ func perform_attack(dist: float) -> void:
 				if is_elite:
 					shoot_fireball(-10.0)
 					shoot_fireball(10.0)
-			elif dist < MELEE_HIT_RANGE and player.has_method("take_damage"):
-				player.take_damage(MELEE_DAMAGE * (1.3 if is_elite else 1.0))
+			elif dist < MELEE_HIT_RANGE:
+				hit_player_melee(MELEE_DAMAGE * (1.3 if is_elite else 1.0))
 
 
 func _state_stagger(delta: float) -> void:
@@ -396,9 +478,10 @@ func _state_lunge(_delta: float, dist: float) -> void:
 		lunge_dir = to.normalized()
 	velocity.x = lunge_dir.x * LUNGE_SPEED
 	velocity.z = lunge_dir.z * LUNGE_SPEED
-	if not lunge_hit and dist < 1.9 and player.has_method("take_damage"):
+	if not lunge_hit and dist < 1.9:
 		lunge_hit = true
-		player.take_damage(LUNGE_DAMAGE * (1.3 if is_elite else 1.0))
+		if hit_player_melee(LUNGE_DAMAGE * (1.3 if is_elite else 1.0)):
+			return                                     # terkaman ditangkis -> sudah STAGGER
 	if state_time >= LUNGE_WINDUP + LUNGE_DURATION:
 		lunge_cd = 3.5
 		change_state(State.CHASE)
@@ -408,21 +491,62 @@ func _state_fuse(_dist: float) -> void:
 	velocity.x = 0.0
 	velocity.z = 0.0
 	if sprite:
-		var blink := int(state_time * 12.0) % 2 == 0
+		var blink := int(state_time * (8.0 + state_time * 14.0)) % 2 == 0   # kedip makin cepat
 		sprite.modulate = Color(3.0, 2.5, 1.0) if blink else base_modulate
 	if state_time >= FUSE_TIME:
 		explode()
 
 
 func explode() -> void:
+	exploded = true
 	Shockwave.create(get_parent(), global_position, EXPLODE_RADIUS + 1.0, 22.0, 0.0, Color(1.0, 0.8, 0.3))
 	for p in get_tree().get_nodes_in_group("player"):
 		if p.global_position.distance_to(global_position) <= EXPLODE_RADIUS and p.has_method("take_damage"):
-			p.take_damage(EXPLODE_DAMAGE)
+			p.take_damage(EXPLODE_DAMAGE, global_position)
 		if p.has_method("add_shake"):
 			p.add_shake(0.4)
 	no_style_reward = true
+	Fx.burst(get_parent(), global_position + Vector3(0, 1.0, 0), Color(1.0, 0.9, 0.5), 26, 16.0, 0.18, 0.6, -14.0)
+	var p0 = get_tree().get_first_node_in_group("player")
+	if p0 and p0.has_method("play_fx"):
+		p0.play_fx("explode", -3.0)
 	die()
+
+
+func apply_slow(mult: float, duration: float) -> void:
+	## Diperlambat (pasif cryo MAGE). Efek terkuat & terlama yang dipakai.
+	if state == State.DEAD or is_boss:
+		return
+	if net_puppet:
+		NetGame.instance.request_slow(self, mult, duration)
+		return
+	slow_mult = minf(slow_mult, clampf(mult, 0.2, 1.0))
+	slow_t = maxf(slow_t, duration)
+
+
+func _update_slow(delta: float) -> void:
+	if slow_t <= 0.0:
+		return
+	slow_t -= delta
+	var can_tint: bool = sprite != null and flash_timer <= 0.0 and windup_timer < 0.0 and state in [State.CHASE, State.ATTACK]
+	if slow_t <= 0.0:
+		slow_mult = 1.0
+		if can_tint:
+			sprite.modulate = base_modulate
+	elif can_tint:
+		sprite.modulate = base_modulate * SLOW_TINT
+
+
+func hit_player_melee(dmg: float) -> bool:
+	## Serangan jarak dekat lewat player.receive_melee supaya bisa di-parry.
+	## Return true jika ditangkis pemain.
+	if player == null:
+		return false
+	if player.has_method("receive_melee"):
+		return player.receive_melee(dmg, self)
+	if player.has_method("take_damage"):
+		player.take_damage(dmg, global_position)
+	return false
 
 
 func move_towards(target: Vector3, speed: float, delta: float) -> void:
@@ -432,7 +556,7 @@ func move_towards(target: Vector3, speed: float, delta: float) -> void:
 	if d < 0.01:
 		return
 	dir = dir / d
-	var step := minf(speed, d / maxf(delta, 0.0001))
+	var step := minf(speed * slow_mult, d / maxf(delta, 0.0001))
 	velocity.x = dir.x * step
 	velocity.z = dir.z * step
 
@@ -476,12 +600,18 @@ func spawn_fireball(pos: Vector3, dir: Vector3, spd: float, dmg: float, size: fl
 	var fb = fireball_scene.instantiate()
 	get_parent().add_child(fb)
 	fb.global_position = pos
+	fb.source = self
 	if fb.has_method("setup"):
 		fb.setup(dir, spd, dmg, size)
+	if NetGame.host():
+		NetGame.instance.host_fireball_spawned(fb, pos, dir, spd, dmg, size, self)
 
 
 func apply_knockback(force: Vector3) -> void:
 	if state == State.DEAD or state == State.FUSE:
+		return
+	if net_puppet:
+		NetGame.instance.request_knockback(self, force)
 		return
 	if special == "tank":
 		force *= 0.35
@@ -496,9 +626,15 @@ func take_parry_hit(dmg: float) -> void:
 func take_damage(dmg: float, _hit_pos: Vector3 = Vector3.ZERO, impulse: Vector3 = Vector3.ZERO, is_cryo: bool = false) -> void:
 	if state == State.DEAD:
 		return
+	if net_puppet:
+		_puppet_hit(dmg, _hit_pos, impulse, is_cryo)
+		return
+	if Net.active:
+		last_hit_peer = Net.damage_source()
 	if special == "tank":
 		dmg *= 0.8
 	hp -= dmg
+	hit_punch = 1.0
 	if impulse != Vector3.ZERO and special != "tank":
 		velocity += impulse * 0.5
 
@@ -511,14 +647,37 @@ func take_damage(dmg: float, _hit_pos: Vector3 = Vector3.ZERO, impulse: Vector3 
 		die()
 
 
+func _puppet_hit(dmg: float, hit_pos: Vector3, impulse: Vector3, is_cryo: bool) -> void:
+	## KLIEN: umpan balik instan di layar, damage sebenarnya dihitung host.
+	hit_punch = 1.0
+	if sprite and state != State.DEAD:
+		sprite.modulate = Color(3.0, 3.0, 3.0) if is_cryo else Color(2.5, 1.5, 1.0)
+		flash_timer = 0.08
+	hp = maxf(hp - dmg * (0.8 if special == "tank" else 1.0), 1.0)
+	NetGame.instance.request_damage(self, dmg, hit_pos, impulse, is_cryo)
+
+
 func die() -> void:
 	if state == State.DEAD:
 		return
-	change_state(State.DEAD)
+	change_state(State.DEAD)                       # memutar animasi "death" dari pack
+	remove_from_group("enemies")                   # tidak lagi jadi target / muncul di minimap
 	set_physics_process(false)
+	velocity = Vector3.ZERO
 	if collision_shape:
 		collision_shape.set_deferred("disabled", true)
+	if sprite:
+		sprite.scale = Vector3.ONE * scale_factor
+		sprite.modulate = Color(4.0, 3.5, 3.0)       # kilatan putih saat mati
+		var tw := sprite.create_tween()
+		tw.tween_property(sprite, "modulate", base_modulate, 0.18)
+	Fx.enemy_death(get_parent(), global_position + Vector3(0, 0.35 * scale_factor, 0), scale_factor, is_elite)
 	died.emit(self)
-	if not no_style_reward and player and is_instance_valid(player) and player.has_method("on_enemy_killed"):
+	if net_puppet:
+		pass                                       # kematian puppet diperintahkan host
+	elif NetGame.host():
+		NetGame.instance.host_enemy_died(self, exploded)   # kredit kill + kabari semua klien
+	elif not no_style_reward and player and is_instance_valid(player) and player.has_method("on_enemy_killed"):
 		player.on_enemy_killed(self)
-	queue_free()
+	# node dibebaskan saat animasi death selesai (_on_anim_finished); ini cadangannya
+	get_tree().create_timer(DEATH_TIME + 0.6, false).timeout.connect(queue_free)

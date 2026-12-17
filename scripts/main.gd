@@ -2,7 +2,7 @@ extends Node3D
 
 ## Manajer game: Finite State Machine game, wave, pause, grid A*, dan skor.
 
-enum GameState { MENU, PLAY, PAUSE, END }
+enum GameState { MENU, PLAY, PAUSE, END, ROLE_SELECT, LOBBY, BROWSER }
 
 @export var enemy_scene: PackedScene = preload("res://scenes/enemy.tscn")
 @export var boss_scene: PackedScene = preload("res://scenes/boss.tscn")
@@ -18,6 +18,18 @@ var boss_defeated: bool = false
 var wave_token: int = 0          # mencegah timer jeda lama memicu wave setelah restart
 var hitstop_token: int = 0
 var player_name: String = "Player1"
+var selected_role: String = RoleDB.DEFAULT_ROLE   # tetap sama selama sesi sampai dipilih ulang
+var role_select: RoleSelect
+
+# --- Multiplayer LAN ---
+var net_game: NetGame
+var lobby: Lobby
+var browser: LanBrowser
+var role_purpose: String = "solo"      # solo | host | join | lobby
+var pending_join_ip: String = ""
+var mp_buttons: Array[Button] = []
+var mp_note: Label
+var end_lobby_btns: Array[Button] = []
 
 @onready var player: Node3D = $Player
 @onready var arena: Node3D = $Arena
@@ -66,9 +78,14 @@ func _ready() -> void:
 	process_mode = Node.PROCESS_MODE_ALWAYS
 
 	build_pause_panel()
+	role_select = RoleSelect.new()
+	menu_layer.add_child(role_select)
+	role_select.confirmed.connect(_on_role_confirmed)
+	role_select.back_pressed.connect(_on_role_back)
 	build_banner()
 	build_boss_bar()
 	add_premise_to_menu()
+	_build_multiplayer()
 	build_nav_grid()
 	load_saved_name()
 	change_state(GameState.MENU)
@@ -81,13 +98,24 @@ func _ready() -> void:
 func change_state(new_state: GameState) -> void:
 	state = new_state
 	start_panel.visible = state == GameState.MENU
+	if state != GameState.ROLE_SELECT and role_select:
+		role_select.visible = false
+	if lobby:
+		if state == GameState.LOBBY:
+			lobby.open()
+		else:
+			lobby.visible = false
+	if browser and state != GameState.BROWSER and browser.visible:
+		browser.close()
 	pause_panel.visible = state == GameState.PAUSE
 	if state != GameState.END:
 		game_over_panel.visible = false
 		victory_panel.visible = false
 
-	get_tree().paused = state == GameState.PAUSE
+	# Co-op: pause tidak membekukan dunia (pemain lain masih bermain).
+	get_tree().paused = state == GameState.PAUSE and not Net.active
 	Engine.time_scale = 1.0
+	_update_pause_buttons()
 
 	if state == GameState.PLAY:
 		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
@@ -106,7 +134,12 @@ func _unhandled_input(event: InputEvent) -> void:
 		elif state == GameState.PAUSE:
 			change_state(GameState.PLAY)
 		get_viewport().set_input_as_handled()
-	elif event.is_action_pressed("restart"):
+	elif OS.is_debug_build() and event is InputEventKey and event.pressed and not event.echo and event.keycode == KEY_F9:
+		# Pintas debug (hanya saat dijalankan dari editor): langsung lompat ke boss.
+		if state == GameState.PLAY and boss == null and not Net.is_client():
+			debug_skip_to_boss()
+		get_viewport().set_input_as_handled()
+	elif event.is_action_pressed("restart") and not Net.active:
 		if state == GameState.PAUSE or state == GameState.END:
 			start_game()
 			get_viewport().set_input_as_handled()
@@ -127,6 +160,9 @@ func load_saved_name() -> void:
 	var config = ConfigFile.new()
 	if config.load(SAVE_PATH) == OK:
 		player_name = config.get_value("player", "name", "Player1")
+		var saved_role: String = config.get_value("player", "role", RoleDB.DEFAULT_ROLE)
+		if RoleDB.is_valid(saved_role):
+			selected_role = saved_role
 	if name_input:
 		name_input.text = player_name
 
@@ -134,6 +170,7 @@ func load_saved_name() -> void:
 func save_player_name() -> void:
 	var config = ConfigFile.new()
 	config.set_value("player", "name", player_name)
+	config.set_value("player", "role", selected_role)
 	config.save(SAVE_PATH)
 
 
@@ -143,10 +180,58 @@ func _on_start_pressed() -> void:
 	else:
 		player_name = "Player1"
 	save_player_name()
-	start_game()
+	# Lanjut ke pemilihan role sebelum gameplay dimulai.
+	_open_role_select("solo")
+
+
+func _on_role_confirmed(role_id: String) -> void:
+	selected_role = role_id
+	save_player_name()
+	match role_purpose:
+		"host":
+			var err: int = Net.host_game(player_name, selected_role)
+			if err != OK:
+				change_state(GameState.MENU)
+				show_banner("GAGAL MEMBUAT RUANGAN", "Port %d sedang dipakai program lain (kode %d)." % [Net.PORT, err])
+				return
+			change_state(GameState.LOBBY)
+		"join":
+			change_state(GameState.BROWSER)
+			browser.open()
+			browser.set_connecting(pending_join_ip)
+			var err2: int = Net.join_game(pending_join_ip, player_name, selected_role)
+			if err2 != OK:
+				browser.show_error("Gagal memulai koneksi (kode %d)." % err2)
+		"lobby":
+			Net.set_my_role(selected_role)
+			change_state(GameState.LOBBY)
+		_:
+			start_game()
+
+
+func _on_role_back() -> void:
+	match role_purpose:
+		"lobby":
+			change_state(GameState.LOBBY)
+		"join":
+			change_state(GameState.BROWSER)
+			browser.open()
+		_:
+			change_state(GameState.MENU)
+
+
+func _open_role_select(purpose: String) -> void:
+	role_purpose = purpose
+	role_select.confirm_prefix = "CONFIRM & START:  " if purpose == "solo" else "CONFIRM ROLE:  "
+	change_state(GameState.ROLE_SELECT)
+	role_select.open(selected_role)
 
 
 func _on_retry_pressed() -> void:
+	if Net.active:
+		if Net.is_host():
+			Net.host_start_game()          # main lagi bersama dengan role yang sama
+		return
 	start_game()
 
 
@@ -156,6 +241,9 @@ func _on_resume_pressed() -> void:
 
 func _on_quit_to_menu_pressed() -> void:
 	clear_entities()
+	if Net.active:
+		Net.leave()
+		net_game.clear_match()
 	change_state(GameState.MENU)
 
 
@@ -221,11 +309,19 @@ func start_game() -> void:
 	wave_token += 1
 	clear_entities()
 	hide_boss_bar()
+	var spawn := Vector3(0, 1.0, 10)
+	if Net.active:
+		net_game.begin_match()
+		spawn = net_game.spawn_point_for(Net.my_id())
 	if player:
+		if player.has_method("apply_role"):
+			player.apply_role(selected_role)
 		if player.has_method("reset_player"):
-			player.reset_player(Vector3(0, 1.0, 10))
+			player.reset_player(spawn)
 	change_state(GameState.PLAY)
-	begin_wave()
+	# Klien tidak menjalankan wave: semua musuh datang dari host.
+	if not Net.is_client():
+		begin_wave()
 
 
 func begin_wave() -> void:
@@ -233,11 +329,12 @@ func begin_wave() -> void:
 		return
 	var story = WAVE_STORY.get(wave, ["WAVE %d" % wave, ""])
 	show_banner(story[0], story[1])
+	var wave_txt := "BOSS" if wave == BOSS_WAVE else "WAVE %d / %d" % [wave, NORMAL_WAVES]
 	if player and player.has_method("set_wave_text"):
-		if wave == BOSS_WAVE:
-			player.set_wave_text("BOSS")
-		else:
-			player.set_wave_text("WAVE %d / %d" % [wave, NORMAL_WAVES])
+		player.set_wave_text(wave_txt)
+	if NetGame.host():
+		NetGame.instance.host_wave_text(wave_txt)
+		NetGame.instance.host_revive_all()     # pemain yang tumbang bangkit di wave baru
 	if wave == BOSS_WAVE:
 		spawn_boss()
 	else:
@@ -297,7 +394,24 @@ func spawn_enemy(m_type: String, hp_wave: int, pos: Vector3, elite: bool = false
 		en.make_elite()
 	en.died.connect(_on_enemy_died)
 	active_enemies.append(en)
+	if NetGame.host():
+		NetGame.instance.host_register_enemy(en, false, m_type, hp_wave, elite)
 	return en
+
+
+func debug_skip_to_boss() -> void:
+	print("[DEBUG] Lompat ke wave boss")
+	wave_token += 1
+	for en in active_enemies:
+		if is_instance_valid(en):
+			if en.died.is_connected(_on_enemy_died):
+				en.died.disconnect(_on_enemy_died)
+			en.queue_free()
+	active_enemies.clear()
+	for fb in get_tree().get_nodes_in_group("fireballs"):
+		fb.queue_free()
+	wave = BOSS_WAVE
+	begin_wave()
 
 
 func spawn_boss() -> void:
@@ -311,6 +425,8 @@ func spawn_boss() -> void:
 	boss.hp_changed.connect(_on_boss_hp_changed)
 	boss.phase_changed.connect(_on_boss_phase_changed)
 	active_enemies.append(boss)
+	if NetGame.host():
+		NetGame.instance.host_register_enemy(boss, true, "boss", BOSS_WAVE, false)
 	show_boss_bar(boss.max_hp)
 	if player and player.has_method("add_shake"):
 		player.add_shake(0.6)
@@ -380,6 +496,8 @@ func on_boss_defeated() -> void:
 	active_enemies.clear()
 	for fb in get_tree().get_nodes_in_group("fireballs"):
 		fb.queue_free()
+	if NetGame.host():
+		NetGame.instance.host_boss_slain()
 	show_banner("WARDEN SLAIN", "The fire is finally quiet.")
 	hitstop(0.35, 0.05)
 	var my_token := wave_token
@@ -397,6 +515,12 @@ func player_died() -> void:
 	# memanggil fungsi ini berulang kali dan mengirim skor berkali-kali.
 	if state != GameState.PLAY:
 		return
+	if Net.active:
+		# Co-op: tumbang & menonton. Game over hanya kalau semua pemain tumbang.
+		if player.combat_hud:
+			player.combat_hud.center_text("YOU ARE DOWN  |  bangkit di wave berikutnya", Color(1, 0.4, 0.35), 4.0)
+		net_game.report_down()
+		return
 	change_state(GameState.END)
 	game_over_panel.visible = true
 	submit_score(player_name, player.style_points, wave)
@@ -404,6 +528,9 @@ func player_died() -> void:
 
 func trigger_victory() -> void:
 	if state != GameState.PLAY:
+		return
+	if NetGame.host():
+		NetGame.instance.host_victory()
 		return
 	change_state(GameState.END)
 	victory_panel.visible = true
@@ -416,7 +543,8 @@ func trigger_victory() -> void:
 
 func hitstop(duration: float, time_scale: float = 0.05) -> void:
 	## Membekukan waktu sesaat saat momen penting (kill, parry, boss mati).
-	if state != GameState.PLAY:
+	## Dimatikan di co-op: memperlambat waktu host akan memperlambat semua pemain.
+	if state != GameState.PLAY or Net.active:
 		return
 	hitstop_token += 1
 	var my_token := hitstop_token
@@ -457,6 +585,8 @@ func build_banner() -> void:
 
 
 func show_banner(title: String, sub: String) -> void:
+	if NetGame.host():
+		NetGame.instance.host_banner(title, sub)
 	banner_title.text = title
 	banner_sub.text = sub
 	if banner_tween:
@@ -517,6 +647,8 @@ func _on_boss_hp_changed(current: float, maximum: float) -> void:
 
 
 func _on_boss_phase_changed(new_phase: int) -> void:
+	if NetGame.host():
+		NetGame.instance.host_boss_phase(new_phase)
 	var roman = ["I", "II", "III"][clampi(new_phase - 1, 0, 2)]
 	boss_phase_label.text = "INFERNO WARDEN  |  PHASE " + roman
 	if new_phase == 2:
@@ -539,7 +671,7 @@ func add_premise_to_menu() -> void:
 	vbox.move_child(premise, 1)
 	var instructions = vbox.get_node_or_null("Instructions")
 	if instructions:
-		instructions.text = "WASD: Move | SPACE: Jump | SHIFT: Dash | ESC: Pause\nL-CLICK: Shoot | R-CLICK: Knife (Blood Heal) | E: Parry\n1 / 2 / 3: Switch Weapons | Golden enemies = ELITE\nSurvive 3 waves, then slay the INFERNO WARDEN"
+		instructions.text = "WASD: Move | SPACE: Jump | SHIFT: Dash (i-frame, pakai stamina) | ESC: Pause\nL-CLICK: Shoot | R-CLICK / F: Knife (Blood Heal) | 1 / 2 / 3: Switch Weapons\nE: Parry, tekan TEPAT sebelum bola api / cakar musuh mengenai kamu\nQ: ULTIMATE role (saat bar energi di bawah layar penuh)\nGolden enemies = ELITE | Survive 3 waves, then slay the INFERNO WARDEN"
 	# Panel diperbesar supaya muat
 	start_panel.offset_top = -240
 	start_panel.offset_bottom = 240
@@ -547,7 +679,178 @@ func add_premise_to_menu() -> void:
 	start_panel.offset_right = 300
 
 
+# =====================================================================
+# MULTIPLAYER LAN (menu, lobby, akhir permainan)
+# =====================================================================
+
+func _build_multiplayer() -> void:
+	net_game = NetGame.new()
+	net_game.name = "NetGame"          # path sama di semua komputer: /root/Main/NetGame
+	net_game.main = self
+	add_child(net_game)
+
+	lobby = Lobby.new()
+	menu_layer.add_child(lobby)
+	lobby.change_role_pressed.connect(func(): _open_role_select("lobby"))
+	lobby.leave_pressed.connect(_leave_multiplayer)
+	browser = LanBrowser.new()
+	menu_layer.add_child(browser)
+	browser.join_requested.connect(_on_join_requested)
+	browser.back_pressed.connect(func():
+		Net.leave()
+		change_state(GameState.MENU))
+
+	Net.joined_lobby.connect(func(): change_state(GameState.LOBBY))
+	Net.join_failed.connect(_on_join_failed)
+	Net.disconnected.connect(_on_net_disconnected)
+	Net.game_start_requested.connect(_on_net_game_start)
+	Net.back_to_lobby_requested.connect(_on_net_back_to_lobby)
+
+	# Tombol HOST / JOIN di menu awal
+	var vbox = start_panel.get_node_or_null("VBox")
+	if vbox == null:
+		return
+	var row := HBoxContainer.new()
+	row.alignment = BoxContainer.ALIGNMENT_CENTER
+	row.add_theme_constant_override("separation", 12)
+	vbox.add_child(row)
+	var host_btn := MPPanels.button("HOST LAN GAME", 200)
+	host_btn.pressed.connect(func():
+		_read_name()
+		_open_role_select("host"))
+	row.add_child(host_btn)
+	var join_btn := MPPanels.button("JOIN LAN GAME", 200)
+	join_btn.pressed.connect(func():
+		_read_name()
+		change_state(GameState.BROWSER)
+		browser.open())
+	row.add_child(join_btn)
+	mp_buttons = [host_btn, join_btn]
+	mp_note = MPPanels.label("", 12, Color(1, 0.7, 0.5))
+	mp_note.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	vbox.add_child(mp_note)
+	if not Net.supported():
+		for b in mp_buttons:
+			b.disabled = true
+		mp_note.text = "Co-op LAN hanya tersedia di versi desktop (.exe), tidak di browser."
+	else:
+		mp_note.text = "Co-op 2-4 pemain: semua harus di WiFi / hotspot yang sama."
+	start_panel.offset_top = -275
+	start_panel.offset_bottom = 275
+
+	# Tombol tambahan di panel akhir (hanya tampil saat co-op)
+	for panel in [game_over_panel, victory_panel]:
+		var pv = panel.get_node_or_null("VBox")
+		if pv:
+			var b := MPPanels.button("BACK TO LOBBY", 220)
+			b.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+			b.visible = false
+			b.pressed.connect(_on_end_lobby_pressed)
+			pv.add_child(b)
+			end_lobby_btns.append(b)
+
+
+func _read_name() -> void:
+	if name_input and name_input.text.strip_edges() != "":
+		player_name = name_input.text.strip_edges()
+	save_player_name()
+
+
+func _on_join_requested(ip: String) -> void:
+	pending_join_ip = ip
+	_open_role_select("join")
+
+
+func _on_join_failed(reason: String) -> void:
+	change_state(GameState.BROWSER)
+	browser.open()
+	browser.show_error(reason)
+
+
+func _on_net_disconnected(reason: String) -> void:
+	clear_entities()
+	net_game.clear_match()
+	hide_boss_bar()
+	change_state(GameState.MENU)
+	show_banner("DISCONNECTED", reason)
+
+
+func _leave_multiplayer() -> void:
+	Net.leave()
+	net_game.clear_match()
+	change_state(GameState.MENU)
+
+
+func _on_net_game_start() -> void:
+	# Role tiap pemain diambil dari data lobby.
+	var me: Dictionary = Net.players.get(Net.my_id(), {})
+	if me.has("role") and RoleDB.is_valid(String(me["role"])):
+		selected_role = me["role"]
+	start_game()
+
+
+func _on_net_back_to_lobby() -> void:
+	clear_entities()
+	net_game.clear_match()
+	hide_boss_bar()
+	change_state(GameState.LOBBY)
+
+
+func _on_end_lobby_pressed() -> void:
+	if Net.is_host():
+		Net.host_back_to_lobby()
+	else:
+		_leave_multiplayer()
+
+
+func mp_show_end(victory: bool) -> void:
+	## Dipanggil NetGame untuk SEMUA pemain sekaligus (menang / semua tumbang).
+	if state == GameState.END:
+		return
+	change_state(GameState.END)
+	game_over_panel.visible = not victory
+	victory_panel.visible = victory
+	var host := Net.is_host()
+	for panel in [game_over_panel, victory_panel]:
+		var retry = panel.get_node_or_null("VBox/RetryBtn")
+		if retry == null:
+			retry = panel.get_node_or_null("VBox/PlayAgainBtn")
+		if retry:
+			retry.disabled = not host
+			retry.text = "PLAY AGAIN (SEMUA)" if host else "MENUNGGU HOST..."
+	for b in end_lobby_btns:
+		b.visible = true
+		b.text = "BACK TO LOBBY" if host else "LEAVE"
+
+
+func _update_pause_buttons() -> void:
+	## RESTART tidak tersedia saat co-op; tombol akhir kembali normal saat solo.
+	if pause_panel:
+		for c in pause_panel.get_children():
+			for b in c.get_children():
+				if b is Button and b.text == "RESTART":
+					b.visible = not Net.active
+				if b is Label and b.text.begins_with("ESC"):
+					b.text = "ESC / P: Resume   |   game tetap berjalan (co-op)" if Net.active else "ESC / P: Resume   |   R: Restart"
+	if not Net.active:
+		for b in end_lobby_btns:
+			b.visible = false
+		var retry = game_over_panel.get_node_or_null("VBox/RetryBtn")
+		if retry:
+			retry.disabled = false
+			retry.text = "TRY AGAIN"
+		var again = victory_panel.get_node_or_null("VBox/PlayAgainBtn")
+		if again:
+			again.disabled = false
+			again.text = "PLAY AGAIN"
+
+
 func submit_score(p_name: String, final_style: float, final_wave: int) -> void:
+	# Di web (HTTPS, misalnya Vercel) browser memblokir request ke alamat http:// biasa.
+	# Scoreboard web akan diganti Supabase (HTTPS) di tahap berikutnya.
+	if OS.has_feature("web") and SCORE_URL.begins_with("http://"):
+		print("[Score] Dilewati di versi web: %s | style %.1f | wave %d" % [p_name, final_style, final_wave])
+		return
 	var http = HTTPRequest.new()
 	add_child(http)
 	http.request_completed.connect(func(_result, _response_code, _headers, _body):
@@ -600,6 +903,7 @@ func build_nav_grid() -> void:
 				if cell_to_world(cell).distance_to(Vector3(body.global_position.x, 0, body.global_position.z)) <= blocked:
 					astar.set_point_solid(cell, true)
 					solid_count += 1
+	print("[SCORCHED v2] Boss build aktif. Tekan F9 saat bermain untuk langsung ke boss.")
 	print("[A*] Grid %dx%d siap, %d sel ditandai sebagai rintangan." % [GRID_HALF * 2, GRID_HALF * 2, solid_count])
 
 
